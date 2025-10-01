@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Zama Crypto Bird — Playable Web Game</title>
+  <style>
+    :root{--bg:#071028;--accent:#22c1ff;--panel:#0b1530;--muted:#9fb3c8}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:linear-gradient(180deg,#031425 0%,#071028 60%);color:#e6f7ff}
+    .wrap{display:flex;flex-direction:column;gap:12px;align-items:center;padding:14px}
+    header{width:100%;max-width:980px;display:flex;align-items:center;gap:12px}
+    .logo{display:flex;flex-direction:column}
+    .title{font-size:18px;font-weight:700}
+    .subtitle{font-size:12px;color:var(--muted)}
+    .panel{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;padding:12px;backdrop-filter:blur(6px);width:100%;max-width:980px}
+    #gameArea{display:flex;gap:12px;flex-direction:row}
+    canvas{background:linear-gradient(180deg,#082737,#05202a);border-radius:8px;display:block}
+    /* Right sidebar */
+    .sidebar{width:280px;min-width:220px}
+    .controls{display:flex;flex-direction:column;gap:8px}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px;border-radius:8px;color:#dff5ff;cursor:pointer}
+    .small{font-size:13px}
+    .muted{color:var(--muted)}
+    footer{margin-top:8px;color:var(--muted);font-size:13px}
+    @media(max-width:900px){#gameArea{flex-direction:column}.sidebar{width:100%;max-width:980px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">
+        <div class="title">Zama Crypto Bird</div>
+        <div class="subtitle">A light Angry-Birds style web game — crypto themed for Zama</div>
+      </div>
+    </header>
+
+    <div class="panel">
+      <div id="gameArea">
+        <canvas id="gameCanvas" width="900" height="520"></canvas>
+        <div class="sidebar">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <div style="font-weight:700">Score: <span id="score">0</span></div>
+              <div class="muted small">Level: <span id="level">1</span></div>
+            </div>
+            <div style="text-align:right">
+              <button id="restart" class="btn small">Restart</button>
+            </div>
+          </div>
+
+          <div style="height:10px"></div>
+          <div class="controls">
+            <button id="nextLevel" class="btn small">Next Level</button>
+            <button id="toggleTrails" class="btn small">Toggle Trails</button>
+            <div class="muted small">Instructions:</div>
+            <div class="muted small">Drag the bird (left) and release to fling. Hit all crypto crates!</div>
+          </div>
+
+          <div style="height:16px"></div>
+          <div style="font-size:13px" class="muted">Theme: Zama — Confidential Crypto. Birds are "packets" sent to break insecure crates.</div>
+
+        </div>
+      </div>
+      <footer>Touch or click + drag to launch • Works on mobile & desktop</footer>
+    </div>
+  </div>
+
+<script>
+/*
+  Zama Crypto Bird — single-file HTML/JS game
+  - Simple physics engine (Euler integration)
+  - Slingshot drag to launch a bird (circle)
+  - Blocks (rectangles) as crates with HP
+  - Score and simple level management
+  - Mobile touch support
+  NOTE: This is intentionally self-contained and uses canvas only.
+*/
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let W = canvas.width, H = canvas.height;
+
+// High-DPI scaling
+function resizeCanvas(){
+  const ratio = window.devicePixelRatio || 1;
+  const styleW = canvas.clientWidth || W;
+  const styleH = canvas.clientHeight || H;
+  canvas.width = Math.floor(styleW * ratio);
+  canvas.height = Math.floor(styleH * ratio);
+  canvas.style.width = styleW + 'px';
+  canvas.style.height = styleH + 'px';
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+}
+resizeCanvas();
+window.addEventListener('resize', ()=>{resizeCanvas(); draw();});
+
+// Game state
+let gravity = 900; // px/s^2
+let dt = 1/60;
+let score = 0;
+let levelIndex = 0;
+const levels = [
+  {blocks:[{x:640,y:360,w:60,h:60,hp:2},{x:710,y:360,w:60,h:60,hp:2},{x:675,y:300,w:160,h:30,hp:1}]},
+  {blocks:[{x:620,y:380,w:50,h:50,hp:2},{x:680,y:380,w:50,h:50,hp:2},{x:740,y:380,w:50,h:50,hp:2},{x:680,y:320,w:220,h:20,hp:1}]},
+  {blocks:[{x:640,y:360,w:40,h:80,hp:3},{x:690,y:360,w:40,h:80,hp:3},{x:720,y:320,w:120,h:30,hp:2}]}
+];
+
+let world = {bird:null,blocks:[],shots:[],isDragging:false,dragStart:null,trailOn:true};
+
+function resetLevel(i){
+  levelIndex = i % levels.length;
+  document.getElementById('level').innerText = levelIndex+1;
+  score = 0;
+  world.blocks = JSON.parse(JSON.stringify(levels[levelIndex].blocks));
+  world.bird = createBird(160,420);
+  world.shots = [];
+  updateScore(0);
+}
+
+function updateScore(delta){
+  score += delta;
+  document.getElementById('score').innerText = score;
+}
+
+function createBird(x,y){
+  return {
+    x,y,r:18,mass:1,vel:{x:0,y:0},alive:true,launched:false
+  };
+}
+
+// Simple block collision detection
+function rectCircleCollide(rect, circle){
+  const closestX = Math.max(rect.x, Math.min(circle.x, rect.x+rect.w));
+  const closestY = Math.max(rect.y, Math.min(circle.y, rect.y+rect.h));
+  const dx = circle.x - closestX;
+  const dy = circle.y - closestY;
+  return (dx*dx + dy*dy) < (circle.r*circle.r);
+}
+
+// Integrate physics
+function integrate(obj,dt){
+  if(!obj.launched) return;
+  obj.vel.y += gravity*dt;
+  obj.x += obj.vel.x*dt;
+  obj.y += obj.vel.y*dt;
+}
+
+// Collision response between circle and rect: simple impulse / bounce
+function handleCollisions(){
+  const b = world.bird;
+  if(!b.launched || !b.alive) return;
+  // floor
+  const floorY = H - 40;
+  if(b.y + b.r > floorY){
+    b.y = floorY - b.r;
+    b.vel.y *= -0.4;
+    b.vel.x *= 0.9;
+    if(Math.abs(b.vel.y) < 40) b.vel.y = 0;
+  }
+  for(let i=0;i<world.blocks.length;i++){
+    const rect = world.blocks[i];
+    if(rect.hp <= 0) continue;
+    if(rectCircleCollide(rect,b)){
+      // simple damage based on speed
+      const impact = Math.hypot(b.vel.x,b.vel.y);
+      const dmg = Math.min(3, Math.floor(impact/80)+1);
+      rect.hp -= dmg;
+      updateScore(dmg*10);
+      // reflect velocity
+      b.vel.x *= -0.45;
+      b.vel.y *= -0.45;
+      // small knockback
+      b.x -= b.vel.x * 0.02;
+      b.y -= b.vel.y * 0.02;
+
+      // if block destroyed, add debris shot
+      if(rect.hp <= 0){
+        world.shots.push({x:rect.x+rect.w/2,y:rect.y+rect.h/2,ttl:1.2});
+      }
+    }
+  }
+}
+
+// Game loop
+let last = performance.now();
+function loop(now){
+  const elapsed = (now-last)/1000;
+  last = now;
+  // step at fixed dt for stability
+  step(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function step(fdt){
+  integrate(world.bird,fdt);
+  handleCollisions();
+  // shots ttl
+  world.shots = world.shots.map(s=>({...s,ttl:s.ttl - fdt})).filter(s=>s.ttl>0);
+}
+
+// Drawing
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // sky gradient
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#062434');g.addColorStop(1,'#072b2a');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  // ground
+  ctx.fillStyle = '#072a24';
+  ctx.fillRect(0,H-40,W,40);
+  ctx.fillStyle = '#0b2f2a';
+  ctx.fillRect(0,H-40,W,6);
+
+  // slingshot base
+  drawSlingshot();
+
+  // blocks
+  world.blocks.forEach(b=>{
+    if(b.hp<=0) return;
+    ctx.fillStyle = '#1a6b7a';
+    ctx.fillRect(b.x,b.y,b.w,b.h);
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';ctx.strokeRect(b.x,b.y,b.w,b.h);
+    // HP bar
+    ctx.fillStyle = '#e6f7ff';
+    ctx.fillRect(b.x,b.y-8, (b.w)*(Math.max(0,b.hp)/3),6);
+    ctx.fillStyle = '#ffffff22';
+    ctx.fillText('CRATE', b.x+6, b.y + b.h/2 + 4);
+  });
+
+  // shots (debris)
+  world.shots.forEach(s=>{
+    ctx.globalAlpha = Math.max(0, s.ttl/1.2);
+    ctx.fillStyle = '#ffd27a';
+    ctx.beginPath();ctx.arc(s.x,s.y,4,0,Math.PI*2);ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+
+  // bird trails
+  if(world.trail && world.trail.length && world.trailOn){
+    ctx.beginPath();
+    for(let i=0;i<world.trail.length;i++){
+      const t=world.trail[i]; ctx.lineTo(t.x,t.y);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';ctx.stroke();
+  }
+
+  // bird
+  const bird = world.bird;
+  if(bird.alive){
+    ctx.beginPath();
+    ctx.fillStyle = '#ff6b6b';
+    ctx.arc(bird.x,bird.y,bird.r,0,Math.PI*2);ctx.fill();
+    // ZAMA mark
+    ctx.fillStyle='#ffffffcc';ctx.font='11px sans-serif';ctx.fillText('Z', bird.x-5, bird.y+4);
+    // eye
+    ctx.fillStyle='#000';ctx.beginPath();ctx.arc(bird.x+6,bird.y-2,3,0,Math.PI*2);ctx.fill();
+  }
+
+  // HUD label
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';ctx.fillRect(12,12,220,64);
+  ctx.fillStyle = '#dff5ff';ctx.font='14px sans-serif';ctx.fillText('Zama Confidential Courier', 22,34);
+  ctx.fillStyle = '#9fb3c8';ctx.font='12px sans-serif';ctx.fillText('Break insecure crates to secure the network', 22,52);
+}
+
+function drawSlingshot(){
+  const baseX = 160, baseY = 420;
+  // posts
+  ctx.fillStyle = '#3a2f2b'; ctx.fillRect(baseX-10, baseY-40, 6, 60);
+  ctx.fillRect(baseX+20, baseY-40, 6, 60);
+  // band if dragging
+  if(world.isDragging){
+    ctx.strokeStyle = 'rgba(255,150,90,0.9)';ctx.lineWidth=4;
+    ctx.beginPath(); ctx.moveTo(baseX+3, baseY-18); ctx.lineTo(world.bird.x, world.bird.y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(baseX+27, baseY-18); ctx.lineTo(world.bird.x, world.bird.y); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+}
+
+// Input
+let pointerDown = false;
+canvas.addEventListener('pointerdown', (e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left);
+  const y = (e.clientY - rect.top);
+  const b = world.bird;
+  // only allow drag if near bird
+  if(!b.launched && Math.hypot(b.x-x,b.y-y) < b.r+30){
+    world.isDragging = true; world.dragStart = {x,y}; pointerDown=true;
+  }
+});
+canvas.addEventListener('pointermove', (e)=>{
+  if(!world.isDragging) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left);
+  const y = (e.clientY - rect.top);
+  // clamp stretch
+  const dx = x - 160; const dy = y - 420;
+  const max = 120; const d = Math.hypot(dx,dy);
+  let nx = x, ny = y;
+  if(d>max){ nx = 160 + dx/d*max; ny = 420 + dy/d*max; }
+  world.bird.x = nx; world.bird.y = ny;
+});
+canvas.addEventListener('pointerup', (e)=>{
+  if(!world.isDragging) return;
+  world.isDragging = false; pointerDown=false;
+  const b = world.bird;
+  // velocity based on displacement
+  const vx = (160 - b.x) * 3.5; const vy = (420 - b.y) * 3.5;
+  b.vel.x = vx; b.vel.y = vy; b.launched = true;
+  world.trail = [];
+  // push some initial trail points
+  world.trail.push({x:b.x,y:b.y});
+});
+
+// Touch support fallback is covered by pointer events
+
+// Track trail
+setInterval(()=>{
+  if(world.bird && world.bird.launched && world.trailOn){
+    world.trail = world.trail || []; world.trail.push({x:world.bird.x,y:world.bird.y});
+    if(world.trail.length>60) world.trail.shift();
+  }
+},50);
+
+// Buttons
+document.getElementById('restart').addEventListener('click', ()=>resetLevel(levelIndex));
+document.getElementById('nextLevel').addEventListener('click', ()=>resetLevel(levelIndex+1));
+document.getElementById('toggleTrails').addEventListener('click', ()=>{world.trailOn=!world.trailOn});
+
+// Initialize
+resetLevel(0);
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
